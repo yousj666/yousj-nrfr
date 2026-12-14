@@ -128,5 +128,59 @@ public final class Catalog {
         return out;
     }
 
+    public static final class City {
+        public final String regionCode;
+        public final String name;
+        public final double lat;
+        public final double lon;
+        public final String tz;
+
+        City(String regionCode, String name, double lat, double lon, String tz) {
+            this.regionCode = regionCode;
+            this.name = name;
+            this.lat = lat;
+            this.lon = lon;
+            this.tz = tz;
+        }
+    }
+
+    public static final City[] CITIES = {
+            new City("US", "洛杉矶", 34.0522, -118.2437, "America/Los_Angeles"),
+            new City("US", "纽约", 40.7128, -74.0060, "America/New_York"),
+            new City("JP", "东京", 35.6762, 139.6503, "Asia/Tokyo"),
+            new City("JP", "大阪", 34.6937, 135.5023, "Asia/Tokyo"),
+            new City("SG", "新加坡", 1.3521, 103.8198, "Asia/Singapore"),
+            new City("HK", "香港", 22.3193, 114.1694, "Asia/Hong_Kong"),
+            new City("TW", "台北", 25.0330, 121.5654, "Asia/Taipei"),
+            new City("GB", "伦敦", 51.5074, -0.1278, "Europe/London"),
+            new City("KR", "首尔", 37.5665, 126.9780, "Asia/Seoul"),
+            new City("CA", "多伦多", 43.6532, -79.3832, "America/Toronto"),
+            new City("AU", "悉尼", -33.8688, 151.2093, "Australia/Sydney"),
+            new City("DE", "柏林", 52.5200, 13.4050, "Europe/Berlin"),
+            new City("FR", "巴黎", 48.8566, 2.3522, "Europe/Paris"),
+            new City("MY", "吉隆坡", 3.1390, 101.6869, "Asia/Kuala_Lumpur"),
+            new City("TH", "曼谷", 13.7563, 100.5018, "Asia/Bangkok"),
+            new City("MO", "澳门", 22.1987, 113.5439, "Asia/Macau"),
+            new City("CN", "福州", 26.0745, 119.2965, "Asia/Shanghai"),
+    };
+
+    public static List<City> citiesOf(String regionCode) {
+        List<City> out = new ArrayList<>();
+        for (City c : CITIES) {
+            if (c.regionCode.equals(regionCode)) out.add(c);
+        }
+        return out;
+    }
+
+    public static Region regionOf(String code) {
+        for (Region r : REGIONS) if (r.code.equals(code)) return r;
+        return null;
+    }
+
+    public static Carrier carrierOf(String mccMnc) {
+        for (Carrier c : CARRIERS) if (c.mccMnc.equals(mccMnc)) return c;
+        return null;
+    }
+
     private Catalog() {}
 }

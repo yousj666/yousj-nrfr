@@ -1,0 +1,23 @@
+Yousj Nrfr
+Copyright (c) 2026 Yousj
+
+本产品包含以下开源组件：
+
+1. Ackites/Nrfr（思路来源，非代码复制）
+   Copyright (c) Antkites
+   Licensed under the Apache License, Version 2.0
+   https://github.com/Ackites/Nrfr
+
+2. ken-0819/NRFR-Pro（Android 14-17 适配思路参考，非整仓复制）
+   Licensed under the Apache License, Version 2.0
+   https://github.com/ken-0819/NRFR-Pro
+
+3. Shizuku-API（内嵌源码 src/rikka/、src/moe/）
+   Copyright (c) 2021 RikkaW
+   Licensed under the MIT License
+   https://github.com/RikkaApps/Shizuku-API
+
+4. AndroidHiddenApiBypass（内嵌源码 src/org/lsposed/）
+   Copyright (c) LSPosed
+   Licensed under the Apache License, Version 2.0
+   https://github.com/LSPosed/AndroidHiddenApiBypass

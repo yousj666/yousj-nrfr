@@ -15,6 +15,7 @@ public class BootReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         if (intent == null || !Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
         SharedPreferences sp = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        if (!sp.getBoolean("masterOn", true)) return; // 总开关关着不提醒
         if (!sp.getBoolean("bootRemind", true)) return;
         if (!sp.getBoolean("lastApplied", false)) return;
         String region = sp.getString("lastRegion", "");

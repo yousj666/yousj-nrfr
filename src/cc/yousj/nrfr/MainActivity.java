@@ -43,7 +43,7 @@ import java.util.TimeZone;
 import rikka.shizuku.Shizuku;
 
 /**
- * v1.1 夜城双页签界面（信息架构参考 GlobalKit，视觉为 Yousj 夜城）：
+ * v1.2 夜城双页签界面（双卡同步 + 地区伪装总开关）（信息架构参考 GlobalKit，视觉为 Yousj 夜城）：
  * 首页 = 状态卡 + 地区伪装 + IP 联动 + 高级设置 + 当前伪装值；
  * 通用 = 外观 / 配置管理 / 语言 / 定位 / 版本数据 / 危险操作。
  * 无 root/Xposed 做不到的注入类功能一律不做、不放假开关。
@@ -74,6 +74,14 @@ public class MainActivity extends Activity {
     private Button applyBtn;
     private Button resetBtn;
     private Button openShizukuBtn;
+    private Switch masterSwitch;
+    private Switch dualSwitch;
+    private LinearLayout regionCard;
+    private LinearLayout ipCard;
+    private LinearLayout advCard;
+    private boolean masterOn = true;
+    private boolean dualSync = true;
+    private boolean suppressMaster = false;
 
     private List<SimReader.SimInfo> sims = new ArrayList<>();
     private int selectedSim = -1;
@@ -125,6 +133,8 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         PrivClient.ensureHiddenApiBypass();
         night = sp().getBoolean("night", true);
+        masterOn = sp().getBoolean("masterOn", true);
+        dualSync = sp().getBoolean("dualSync", true);
         applyPalette();
         restoreSelection();
         buildUi();
@@ -257,7 +267,26 @@ public class MainActivity extends Activity {
             shizukuGranted = false;
         }
 
-        if (!running) {
+        if (!masterOn) {
+            statusTitle.setText("地区伪装已关闭");
+            statusTitle.setTextColor(cSub);
+            statusSub.setText(running && shizukuGranted
+                    ? "总开关关闭 · 显示真实 SIM 信息，打开开关才启用伪装"
+                    : "总开关关闭 · 显示真实 SIM 信息（Shizuku "
+                    + (running ? "待授权" : "未运行") + "）");
+            openShizukuBtn.setVisibility(running ? View.GONE : View.VISIBLE);
+            if (running && !shizukuGranted && !permissionRequested
+                    && sp().getBoolean("lastApplied", false)) {
+                permissionRequested = true;
+                try { Shizuku.requestPermission(REQ_SHIZUKU); }
+                catch (Throwable t) { permissionRequested = false; }
+            }
+            if (running && shizukuGranted && !busy
+                    && sp().getBoolean("lastApplied", false)) {
+                // 关闭时没清掉的覆写，Shizuku 就绪后自动清
+                handler.post(() -> { if (!masterOn && !busy) doReset(); });
+            }
+        } else if (!running) {
             statusTitle.setText("未激活");
             statusTitle.setTextColor(cBad);
             statusSub.setText("Shizuku 未运行 · 先启动 Shizuku，检测到后自动弹授权");
@@ -292,7 +321,11 @@ public class MainActivity extends Activity {
         if (selectedSim < 0 || selectedSim >= sims.size()) {
             selectedSim = sims.isEmpty() ? -1 : 0;
         }
-        if (selectedSim >= 0) {
+        if (dualSync && sims.size() > 1) {
+            StringBuilder sb = new StringBuilder("双卡同步");
+            for (SimReader.SimInfo si : sims) sb.append(" · SIM").append(si.slotIndex + 1);
+            simValue.setText(sb.toString());
+        } else if (selectedSim >= 0) {
             simValue.setText(sims.get(selectedSim).slotLabel());
         } else {
             simValue.setText("未检测到 SIM 卡");
@@ -307,13 +340,18 @@ public class MainActivity extends Activity {
     private void buildReadout() {
         if (readoutBox == null) return;
         readoutBox.removeAllViews();
-        SimReader.SimInfo s = selectedSim >= 0 ? sims.get(selectedSim) : null;
-        addReadoutRow("SIM 国家码", s == null ? "—" : up(s.simCountryIso));
-        addReadoutRow("网络国家码", s == null ? "—" : up(s.networkCountryIso)
-                + "（基站广播，改不了）");
-        addReadoutRow("SIM 运营商", s == null ? "—"
-                : nz(s.simOperator) + " (" + nz(s.simOperatorName) + ")");
-        addReadoutRow("网络运营商", s == null ? "—" : nz(s.networkOperatorName));
+        if (sims.isEmpty()) {
+            addReadoutRow("SIM 国家码", "—");
+        }
+        for (SimReader.SimInfo s : sims) {
+            String tag = sims.size() > 1 ? "SIM" + (s.slotIndex + 1) + " " : "";
+            addReadoutRow(tag + "SIM 国家码", up(s.simCountryIso));
+            addReadoutRow(tag + "网络国家码", up(s.networkCountryIso)
+                    + "（基站广播，改不了）");
+            addReadoutRow(tag + "SIM 运营商",
+                    nz(s.simOperator) + " (" + nz(s.simOperatorName) + ")");
+            addReadoutRow(tag + "网络运营商", nz(s.networkOperatorName));
+        }
         addReadoutRow("IMSI / ICCID / IMEI", "不可读（无 root 读不到，不编）");
         addReadoutRow("语言 / 地区", Locale.getDefault().toString());
         addReadoutRow("时区", TimeZone.getDefault().getID()
@@ -343,10 +381,19 @@ public class MainActivity extends Activity {
         if (bannerBox == null) return;
         bannerBox.removeAllViews();
         bannerBox.setVisibility(View.GONE);
-        if (!sp().getBoolean("lastApplied", false) || selectedSim < 0) return;
+        if (!masterOn) return;
+        if (!sp().getBoolean("lastApplied", false) || sims.isEmpty()) return;
         String lastRegion = sp().getString("lastRegion", "");
-        String curIso = up(sims.get(selectedSim).simCountryIso);
-        if (lastRegion.isEmpty() || lastRegion.equals(curIso)) return;
+        if (lastRegion.isEmpty()) return;
+        String curIso = "";
+        boolean allMatch = true;
+        for (SimReader.SimInfo si : targetSims()) {
+            String iso = up(si.simCountryIso);
+            if (!curIso.isEmpty()) curIso += "/";
+            curIso += iso;
+            if (!lastRegion.equals(iso)) allMatch = false;
+        }
+        if (allMatch) return;
         bannerBox.setVisibility(View.VISIBLE);
         TextView tip = text("⚠ 上次伪装 " + lastRegion + " 已失效（多半是重启了），当前读数 "
                 + curIso, 14, cInk, false);
@@ -360,6 +407,10 @@ public class MainActivity extends Activity {
     }
 
     private void maybeReapply() {
+        if (!masterOn) {
+            toast("地区伪装总开关关着，先打开开关");
+            return;
+        }
         Catalog.Region r = Catalog.regionOf(sp().getString("lastRegion", ""));
         Catalog.Carrier c = Catalog.carrierOf(sp().getString("lastCarrier", ""));
         if (r == null || c == null) {
@@ -381,43 +432,111 @@ public class MainActivity extends Activity {
 
     private void updateButtons() {
         if (applyBtn == null) return;
-        boolean canApply = shizukuGranted && !busy && selectedSim >= 0
+        boolean canApply = masterOn && shizukuGranted && !busy && !sims.isEmpty()
                 && selectedRegion != null && selectedCarrier != null;
         applyBtn.setEnabled(canApply);
         applyBtn.setAlpha(canApply ? 1f : 0.45f);
-        boolean canReset = shizukuGranted && !busy && selectedSim >= 0;
+        boolean canReset = masterOn && shizukuGranted && !busy && !sims.isEmpty();
         resetBtn.setEnabled(canReset);
         resetBtn.setAlpha(canReset ? 1f : 0.45f);
+        setGrey(regionCard, !masterOn);
+        setGrey(ipCard, !masterOn);
+        setGrey(advCard, !masterOn);
+    }
+
+    private void setGrey(View v, boolean grey) {
+        if (v == null) return;
+        v.setAlpha(grey ? 0.45f : 1f);
+        setEnabledRecursive(v, !grey);
+    }
+
+    private void setEnabledRecursive(View v, boolean enabled) {
+        // 总开关与双卡同步开关本身不在置灰容器内，容器内全部禁用/启用
+        v.setEnabled(enabled);
+        if (v instanceof LinearLayout) {
+            LinearLayout ll = (LinearLayout) v;
+            for (int i = 0; i < ll.getChildCount(); i++) {
+                setEnabledRecursive(ll.getChildAt(i), enabled);
+            }
+        }
+    }
+
+    private List<SimReader.SimInfo> targetSims() {
+        List<SimReader.SimInfo> out = new ArrayList<>();
+        if (dualSync) {
+            out.addAll(sims);
+        } else if (selectedSim >= 0 && selectedSim < sims.size()) {
+            out.add(sims.get(selectedSim));
+        }
+        return out;
+    }
+
+    private void onMasterToggled(boolean on) {
+        masterOn = on;
+        sp().edit().putBoolean("masterOn", on).apply();
+        if (!on) {
+            // 关闭：清空全部覆写恢复真实值（双卡都清）
+            if (shizukuGranted && !sims.isEmpty()) {
+                doReset();
+            } else {
+                toast("已关闭伪装；Shizuku 就绪后会自动清掉旧覆写");
+                refreshState();
+            }
+        } else {
+            toast("地区伪装已开启");
+            refreshState();
+            if (shizukuGranted && !sims.isEmpty()
+                    && selectedRegion != null && selectedCarrier != null) {
+                doApply();
+            }
+        }
+        updateButtons();
+        updateBanner();
     }
 
     // ---------- 应用 / 还原 / 自检 ----------
 
     private void doApply() {
-        if (selectedSim < 0 || selectedRegion == null || selectedCarrier == null) return;
-        SimReader.SimInfo sim = sims.get(selectedSim);
-        backupOrigin(sim);
-        Bundle args = new Bundle();
-        args.putInt("action", PrivRunner.ACTION_SET);
-        args.putInt("subId", sim.subId);
-        args.putInt("slotIndex", sim.slotIndex);
-        args.putString("iso", selectedRegion.code);
-        args.putString("carrier", selectedCarrier.spn);
-        args.putString("shortName", selectedCarrier.shortName);
-        args.putString("mccMnc", selectedCarrier.mccMnc);
-        runPriv(args, true);
+        if (!masterOn) {
+            toast("地区伪装总开关关着，先打开开关");
+            return;
+        }
+        if (sims.isEmpty() || selectedRegion == null || selectedCarrier == null) return;
+        List<Bundle> jobs = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (SimReader.SimInfo sim : targetSims()) {
+            backupOrigin(sim);
+            Bundle args = new Bundle();
+            args.putInt("action", PrivRunner.ACTION_SET);
+            args.putInt("subId", sim.subId);
+            args.putInt("slotIndex", sim.slotIndex);
+            args.putString("iso", selectedRegion.code);
+            args.putString("carrier", selectedCarrier.spn);
+            args.putString("shortName", selectedCarrier.shortName);
+            args.putString("mccMnc", selectedCarrier.mccMnc);
+            jobs.add(args);
+            labels.add("SIM" + (sim.slotIndex + 1));
+        }
+        runPriv(jobs, labels, true);
     }
 
     private void doReset() {
-        if (selectedSim < 0) return;
-        SimReader.SimInfo sim = sims.get(selectedSim);
+        if (sims.isEmpty()) return;
+        // 还原/关闭总开关时双卡都清，不管双卡同步开没开
         SharedPreferences origin = getSharedPreferences("origin", MODE_PRIVATE);
-        Bundle args = new Bundle();
-        args.putInt("action", PrivRunner.ACTION_RESET);
-        args.putInt("subId", sim.subId);
-        args.putInt("slotIndex", sim.slotIndex);
-        args.putString("origOp", origin.getString("op_" + sim.slotIndex, ""));
-        args.putString("origName", origin.getString("name_" + sim.slotIndex, ""));
-        runPriv(args, false);
+        List<Bundle> jobs = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (SimReader.SimInfo sim : sims) {
+            Bundle args = new Bundle();
+            args.putInt("action", PrivRunner.ACTION_RESET);
+            args.putInt("subId", sim.subId);
+            args.putInt("slotIndex", sim.slotIndex);
+            args.putString("origOp", origin.getString("op_" + sim.slotIndex, ""));
+            args.putString("origName", origin.getString("name_" + sim.slotIndex, ""));
+            jobs.add(args);
+            labels.add("SIM" + (sim.slotIndex + 1));
+        }
+        runPriv(jobs, labels, false);
     }
 
     private void backupOrigin(SimReader.SimInfo sim) {
@@ -433,49 +552,67 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void runPriv(Bundle args, boolean isApply) {
+    private void runPriv(List<Bundle> jobs, List<String> labels, boolean isApply) {
         busy = true;
         updateButtons();
         statusSub.setText(isApply ? "正在保存生效…" : "正在还原…");
         final String wantIso = selectedRegion == null ? "" : selectedRegion.code;
         final String wantOp = selectedCarrier == null ? "" : selectedCarrier.mccMnc;
         new Thread(() -> {
-            Bundle res = PrivClient.run(this, args);
+            boolean allOk = true;
+            StringBuilder detailAll = new StringBuilder();
+            StringBuilder checkAll = new StringBuilder();
+            for (int i = 0; i < jobs.size(); i++) {
+                Bundle res = PrivClient.run(this, jobs.get(i));
+                boolean ok = res.getBoolean("ok", false);
+                allOk = allOk && ok;
+                String detail = res.getString("detail", "");
+                if (detail.isEmpty()) detail = res.getString("msg", "");
+                if (jobs.size() > 1) detailAll.append("【").append(labels.get(i)).append("】\n");
+                detailAll.append(detail);
+                if (i < jobs.size() - 1) detailAll.append("\n\n");
+                String afterIso = up(res.getString("afterIso", ""));
+                String afterOp = res.getString("afterOp", "");
+                if (checkAll.length() > 0) checkAll.append("\n");
+                checkAll.append(labels.get(i)).append("：国家码 ").append(afterIso);
+                if (isApply) {
+                    checkAll.append(wantIso.equals(afterIso) ? " ✓" : " ✗ 期望 " + wantIso);
+                }
+                checkAll.append(" · MCC/MNC ").append(nz(afterOp));
+                if (isApply) {
+                    checkAll.append(wantOp.equals(afterOp) ? " ✓" : " ✗ 期望 " + wantOp);
+                }
+            }
+            final boolean fOk = allOk;
+            final String fDetail = detailAll.toString();
+            final String fCheck = checkAll.toString();
             handler.post(() -> {
                 busy = false;
-                boolean ok = res.getBoolean("ok", false);
-                String msg = res.getString("msg", "");
-                String detail = res.getString("detail", "");
-                if (isApply && ok) {
+                if (isApply && fOk) {
                     sp().edit()
                             .putBoolean("lastApplied", true)
                             .putString("lastRegion", wantIso)
                             .putString("lastCarrier", wantOp)
                             .apply();
                 }
-                if (!isApply && ok) {
+                if (!isApply && fOk) {
                     sp().edit().putBoolean("lastApplied", false).apply();
                 }
                 refreshState();
-                StringBuilder body = new StringBuilder(detail.isEmpty() ? msg : detail);
+                StringBuilder body = new StringBuilder(fDetail);
                 if (sp().getBoolean("selfCheck", true)) {
-                    String afterIso = up(res.getString("afterIso", ""));
-                    String afterOp = res.getString("afterOp", "");
-                    body.append("\n\n自检：");
-                    if (isApply) {
-                        body.append("国家码 ").append(afterIso)
-                                .append(wantIso.equals(afterIso) ? " ✓" : " ✗ 期望 " + wantIso)
-                                .append(" · MCC/MNC ").append(nz(afterOp))
-                                .append(wantOp.equals(afterOp) ? " ✓" : " ✗ 期望 " + wantOp);
-                    } else {
-                        body.append("当前国家码 ").append(afterIso)
-                                .append(" · MCC/MNC ").append(nz(afterOp));
-                    }
+                    body.append("\n\n自检（").append(jobs.size()).append(" 张卡）：\n")
+                            .append(fCheck);
                 }
-                body.append("\n\n提示：改完开关一次飞行模式，或重启 TikTok 再看；")
-                        .append("重启手机后覆写失效，开机通知会提醒一键重新应用。");
+                if (isApply) {
+                    body.append("\n\n提示：改完开关一次飞行模式，或重启 TikTok 再看；")
+                            .append("重启手机后覆写失效，开机通知会提醒一键重新应用。");
+                } else if (!masterOn) {
+                    body.append("\n\n地区伪装已关闭，当前显示真实 SIM 信息。");
+                }
                 new AlertDialog.Builder(this)
-                        .setTitle(ok ? msg : "未完全生效（分层结果）")
+                        .setTitle(fOk ? (isApply ? "保存生效" : "已还原")
+                                : "未完全生效（分层结果）")
                         .setMessage(body.toString())
                         .setPositiveButton("好", null)
                         .show();
@@ -495,7 +632,7 @@ public class MainActivity extends Activity {
                         new URL("https://ipapi.co/country_code/").openConnection();
                 conn.setConnectTimeout(6000);
                 conn.setReadTimeout(6000);
-                conn.setRequestProperty("User-Agent", "YousjNrfr/1.1");
+                conn.setRequestProperty("User-Agent", "YousjNrfr/1.2");
                 BufferedReader br = new BufferedReader(
                         new InputStreamReader(conn.getInputStream()));
                 String line = br.readLine();
@@ -549,6 +686,7 @@ public class MainActivity extends Activity {
         o.put("carrier", selectedCarrier == null ? "" : selectedCarrier.mccMnc);
         o.put("city", selectedCity == null ? "" : selectedCity.name);
         o.put("customLatLon", sp().getString("customLatLon", ""));
+        o.put("dualSync", dualSync);
         return o;
     }
 
@@ -570,6 +708,11 @@ public class MainActivity extends Activity {
             selectedCity = Catalog.citiesOf(r.code).get(0);
         }
         sp().edit().putString("customLatLon", o.optString("customLatLon")).apply();
+        if (o.has("dualSync")) {
+            dualSync = o.optBoolean("dualSync", true);
+            sp().edit().putBoolean("dualSync", dualSync).apply();
+            if (dualSwitch != null) dualSwitch.setChecked(dualSync);
+        }
         saveSelection();
         reloadSims();
         updateButtons();
@@ -656,6 +799,10 @@ public class MainActivity extends Activity {
     // ---------- 选择器 ----------
 
     private void pickSim() {
+        if (dualSync && sims.size() > 1) {
+            toast("双卡同步开着，一次设置两张卡同设置；关掉同步才能单选");
+            return;
+        }
         if (sims.isEmpty()) {
             toast("未检测到 SIM 卡");
             return;
@@ -783,6 +930,8 @@ public class MainActivity extends Activity {
                 .setPositiveButton("重置", (d, w) -> {
                     sp().edit().clear().apply();
                     night = true;
+                    masterOn = true;
+                    dualSync = true;
                     applyPalette();
                     buildUi();
                     refreshState();
@@ -795,13 +944,15 @@ public class MainActivity extends Activity {
 
     private void showInfo() {
         new AlertDialog.Builder(this)
-                .setTitle("Nrfr · Yousj 版 v1.1.0")
+                .setTitle("Nrfr · Yousj 版 v1.2.0")
                 .setMessage("通过 Shizuku 修改 SIM 国家码与运营商，解决 TikTok 等应用"
                         + "的「无网络连接」地区检测，不用拔卡、不用重启。\n\n"
                         + "没 root 做不到的注入类功能（去广告、无水印下载、评论翻译、"
                         + "倍速、循环等）本应用不做，也不放假开关。\n\n"
                         + "重启手机后覆写失效，开机通知点开可一键重新应用；"
                         + "基站广播的网络国家码改不了，飞行模式 + Wi-Fi 可清零。\n\n"
+                        + "双卡同步默认开：一次设置两张卡同设置；地区伪装总开关关掉"
+                        + "即清空覆写恢复真实信息。\n\n"
                         + "小彩蛋：连点首页盾牌 5 次，有皮蛋陪你玩。\n\n"
                         + "致谢：Ackites/Nrfr、ken-0819/NRFR-Pro（Apache-2.0），"
                         + "Shizuku-API（MIT），HiddenApiBypass（Apache-2.0）。")
@@ -1030,7 +1181,7 @@ public class MainActivity extends Activity {
         statusLeft.addView(statusSub);
         statusRow.addView(statusLeft, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        statusRow.addView(text("v1.1.0 · API " + Build.VERSION.SDK_INT, 13, cAccent, true));
+        statusRow.addView(text("v1.2.0 · API " + Build.VERSION.SDK_INT, 13, cAccent, true));
         statusCard.addView(statusRow);
         openShizukuBtn = pillButton("打开 Shizuku", false);
         openShizukuBtn.setVisibility(View.GONE);
@@ -1039,6 +1190,25 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
         openLp.topMargin = dp(12);
         statusCard.addView(openShizukuBtn, openLp);
+        LinearLayout masterRow = new LinearLayout(this);
+        masterRow.setOrientation(LinearLayout.HORIZONTAL);
+        masterRow.setGravity(Gravity.CENTER_VERTICAL);
+        masterRow.setPadding(0, dp(12), 0, dp(2));
+        LinearLayout masterLeft = new LinearLayout(this);
+        masterLeft.setOrientation(LinearLayout.VERTICAL);
+        masterLeft.addView(text("地区伪装", 17, cInk, true));
+        TextView masterSub = text("总开关：关掉清空覆写、恢复真实 SIM 信息", 13, cSub, false);
+        masterSub.setPadding(0, dp(2), 0, 0);
+        masterLeft.addView(masterSub);
+        masterRow.addView(masterLeft, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        masterSwitch = new Switch(this);
+        masterSwitch.setChecked(masterOn);
+        masterSwitch.setOnCheckedChangeListener((v, checked) -> {
+            if (!suppressMaster) onMasterToggled(checked);
+        });
+        masterRow.addView(masterSwitch);
+        statusCard.addView(masterRow);
         homePage.addView(statusCard);
 
         // 失效提醒横幅
@@ -1048,8 +1218,8 @@ public class MainActivity extends Activity {
 
         // 地区伪装
         homePage.addView(section("地区伪装"));
-        LinearLayout regionCard = card();
-        simValue = row(regionCard, "SIM 卡", "要改的那张卡", "—", v -> pickSim());
+        regionCard = card();
+        simValue = row(regionCard, "SIM 卡", "双卡同步时两张一起改", "—", v -> pickSim());
         regionValue = row(regionCard, "国家 / 地区", "TikTok 区域与内容流", "选择国家",
                 v -> pickRegion());
         carrierValue = row(regionCard, "运营商", "MCC/MNC 与显示名", "选择运营商",
@@ -1057,14 +1227,40 @@ public class MainActivity extends Activity {
         cityValue = row(regionCard, "城市", "GPS 坐标预设", "选择城市", v -> pickCity());
         homePage.addView(regionCard);
 
-        LinearLayout ipCard = card();
+        LinearLayout dualCard = card();
+        LinearLayout dualRow = new LinearLayout(this);
+        dualRow.setOrientation(LinearLayout.HORIZONTAL);
+        dualRow.setGravity(Gravity.CENTER_VERTICAL);
+        dualRow.setPadding(0, dp(9), 0, dp(9));
+        LinearLayout dualLeft = new LinearLayout(this);
+        dualLeft.setOrientation(LinearLayout.VERTICAL);
+        dualLeft.addView(text("双卡同步", 16, cInk, false));
+        TextView dualSub = text("一次设置，两张卡同设置同时生效", 13, cSub, false);
+        dualSub.setPadding(0, dp(2), 0, 0);
+        dualLeft.addView(dualSub);
+        dualRow.addView(dualLeft, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        dualSwitch = new Switch(this);
+        dualSwitch.setChecked(dualSync);
+        dualSwitch.setOnCheckedChangeListener((v, checked) -> {
+            dualSync = checked;
+            sp().edit().putBoolean("dualSync", checked).apply();
+            reloadSims();
+            updateBanner();
+            toast(checked ? "双卡同步已开，一次设置两张卡" : "双卡同步已关，只改选中的卡");
+        });
+        dualRow.addView(dualSwitch);
+        dualCard.addView(dualRow);
+        homePage.addView(dualCard);
+
+        ipCard = card();
         ipValue = row(ipCard, "IP 国家联动", "按出口 IP 自动匹配国家，点一下查询",
                 "查询 ›", v -> ipLink());
         homePage.addView(ipCard);
 
         // 高级设置（只放真能做的）
         homePage.addView(section("高级设置"));
-        LinearLayout advCard = card();
+        advCard = card();
         switchRow(advCard, "重启失效提醒", "开机通知，一键重新应用", "bootRemind", true);
         switchRow(advCard, "应用后自检", "对比期望值与实际读数，分层显示", "selfCheck", true);
         row(advCard, "飞行模式小贴士", "改完开关一次，基站国家码清零", "说明 ›", v ->
@@ -1165,7 +1361,7 @@ public class MainActivity extends Activity {
 
         generalPage.addView(section("版本与数据"));
         LinearLayout verCard = card();
-        row(verCard, "版本", "Yousj Nrfr", "v1.1.0", null);
+        row(verCard, "版本", "Yousj Nrfr", "v1.2.0", null);
         row(verCard, "使用说明", "原理、限制与致谢", "›", v -> showInfo());
         row(verCard, "皮蛋小游戏", "也可以连点首页盾牌 5 次", "玩 ›",
                 v -> startActivity(new Intent(this, GameActivity.class)));
